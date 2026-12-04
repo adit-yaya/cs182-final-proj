@@ -35,7 +35,9 @@ def train(args, data):
     vocab_size = data.get("vocab_size") or tiktoken.get_encoding(data["tokenizer"]).n_vocab
     config = GPTConfig(vocab_size,
                        args.context, args.layers, args.heads, args.width)
-    model = GPT(config).to(args.device)
+    model = GPT(config).to(device=args.device, dtype=torch.float32)
+    print(f"device={args.device} dtype={next(model.parameters()).dtype} "
+          f"batch={args.batch} steps={args.steps}", flush=True)
     hidden = [(n, p) for n, p in model.named_parameters()
               if n.startswith("transformer.h.") and p.ndim == 2]
     hidden_ids = {id(p) for _, p in hidden}

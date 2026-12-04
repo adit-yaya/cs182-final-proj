@@ -15,18 +15,27 @@ def main():
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--seeds", nargs="+", type=int, default=[24, 25, 26])
     parser.add_argument("--device", choices=["mps", "cuda", "cpu"], default="mps")
+    parser.add_argument("--batch", type=int, default=12)
+    parser.add_argument("--steps", type=int, default=10000)
     args = parser.parse_args()
+    if min(args.batch, args.steps) < 1:
+        parser.error("batch and steps must be positive")
+    captures = sorted({max(1, round(step * args.steps / 10000))
+                       for step in (1, 10, 100, 500, 1000, 2500, 5000, 7500, 10000)})
     for seed in args.seeds:
         paired = None
         for method in args.methods:
             for lr in ([None] if method == "adam" else RATES):
                 label = method if lr is None else f"{method}_lr{lr}"
+                if (args.batch, args.steps) != (12, 10000):
+                    label += f"_b{args.batch}_s{args.steps}"
                 out = ROOT / "results" / label / f"seed{seed}"
                 result = out / "results.json"
                 if not result.exists():
                     options = [] if lr is None else ["--muon-lr", str(lr)]
                     train(["--device", args.device, "--method", *METHODS[method], *options, "--seed", str(seed),
-                           "--out", str(out), "--spectra", "--bpe", str(ROOT / "tokenizer.json"),
+                           "--batch", str(args.batch), "--steps", str(args.steps),
+                           "--capture", *map(str, captures), "--out", str(out), "--spectra", "--bpe", str(ROOT / "tokenizer.json"),
                            "--revision", "9bb295ddab0e05d785b879661af7260fed5140fc"])
                 row = json.loads(result.read_text())
                 if row["device"] != args.device:
