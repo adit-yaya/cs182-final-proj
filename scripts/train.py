@@ -25,6 +25,9 @@ from models.model import GPT, GPTConfig
 
 
 def train(args, data):
+    mixed = args.precision == "bf16-mixed"
+    if mixed and (args.device != "cuda" or not torch.cuda.is_bf16_supported()):
+        raise ValueError("bf16-mixed requires a BF16-capable CUDA GPU")
     if args.device == "cuda":
         if not torch.cuda.is_available():
             raise RuntimeError("Select a GPU runtime to use --device cuda.")
@@ -36,7 +39,7 @@ def train(args, data):
     config = GPTConfig(vocab_size,
                        args.context, args.layers, args.heads, args.width)
     model = GPT(config).to(device=args.device, dtype=torch.float32)
-    print(f"device={args.device} dtype={next(model.parameters()).dtype} "
+    print(f"device={args.device} precision={args.precision} weights={next(model.parameters()).dtype} "
           f"batch={args.batch} steps={args.steps}", flush=True)
     hidden = [(n, p) for n, p in model.named_parameters()
               if n.startswith("transformer.h.") and p.ndim == 2]
@@ -87,7 +90,8 @@ def train(args, data):
         phase_start = time.perf_counter()
         if step == 1:
             print("step=1 forward/backward...", flush=True)
-        _, loss = model(x.to(args.device), y.to(args.device))
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=mixed):
+            _, loss = model(x.to(args.device), y.to(args.device))
         loss.backward()
         if step == 1:
             print(f"step=1 forward/backward finished in {time.perf_counter() - phase_start:.1f}s", flush=True)
@@ -108,7 +112,7 @@ def train(args, data):
         if step % 25 == 0:
             print(f"step={step} train_loss={loss.item():.4f}", flush=True)
         if step % args.eval_every == 0 or step == args.steps:
-            metrics = evaluate(model, validation, args.eval_batches, args.device)
+            metrics = evaluate(model, validation, args.eval_batches, args.device, mixed=mixed)
             validation_losses.append(dict(step=step, **metrics))
             print(f"step={step} validation_loss={metrics['loss']:.4f}", flush=True)
     torch.save(snapshots, args.out / "momenta.pt")
@@ -119,7 +123,7 @@ def train(args, data):
                 method=args.method, filter_steps=args.filter_steps if args.method in ("ns", "pe") else None,
                 tikh_lambda=args.tikh_lambda if args.method == "tikh-exact" else None,
                 shuffle_buffer=args.shuffle_buffer, eval_every=args.eval_every,
-                eval_batches=args.eval_batches, precision="float32", muon_lr=args.muon_lr if muon else None, momentum=0.95 if muon else None, adam_lr=0.001,
+                eval_batches=args.eval_batches, precision=args.precision, muon_lr=args.muon_lr if muon else None, momentum=0.95 if muon else None, adam_lr=0.001,
                 parameters=sum(p.numel() for p in model.parameters()),
                 muon_parameters=sum(p.numel() for _, p in hidden) if muon else 0,
                 adam_parameters=sum(p.numel() for p in model.parameters()
@@ -150,6 +154,7 @@ def main(argv=None):
     parser.add_argument("--shuffle-buffer", type=int, default=1000)
     parser.add_argument("--eval-every", type=int, default=100)
     parser.add_argument("--eval-batches", type=int, default=40)
+    parser.add_argument("--precision", choices=["float32", "bf16-mixed"], default="float32")
     parser.add_argument("--device", choices=["cpu", "cuda", "mps"], default="mps")
     parser.add_argument("--bpe", type=Path, help="Saved byte-level BPE tokenizer JSON")
     parser.add_argument("--spectra", action="store_true", help="Log singular spectra at captures")

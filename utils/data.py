@@ -55,7 +55,7 @@ def batches(data, split, batch_size, context, seed=17, shuffle_buffer=1000):
 
 
 @torch.no_grad()
-def evaluate(model, source, count, device):
+def evaluate(model, source, count, device, *, mixed=False):
     """Token-weighted cross-entropy (nats/token) and perplexity on count batches."""
     was_training = model.training
     model.eval()
@@ -67,7 +67,8 @@ def evaluate(model, source, count, device):
                 x, y = next(source)
             except StopIteration as error:
                 raise ValueError("Evaluation stream ended before the requested batch count.") from error
-            _, loss = model(x.to(device), y.to(device))
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=mixed):
+                _, loss = model(x.to(device), y.to(device))
             total_loss += loss.item() * y.numel()
             total_tokens += y.numel()
     finally:
