@@ -1,4 +1,4 @@
-"""Run the paired MPS sweep with the fixed BPE tokenizer."""
+"""Run the paired FineWeb sweep with the fixed BPE tokenizer."""
 import argparse
 import json
 
@@ -14,6 +14,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     parser.add_argument("--seeds", nargs="+", type=int, default=[24, 25, 26])
+    parser.add_argument("--device", choices=["mps", "cuda", "cpu"], default="mps")
     args = parser.parse_args()
     for seed in args.seeds:
         paired = None
@@ -24,10 +25,12 @@ def main():
                 result = out / "results.json"
                 if not result.exists():
                     options = [] if lr is None else ["--muon-lr", str(lr)]
-                    train(["--method", *METHODS[method], *options, "--seed", str(seed),
+                    train(["--device", args.device, "--method", *METHODS[method], *options, "--seed", str(seed),
                            "--out", str(out), "--spectra", "--bpe", str(ROOT / "tokenizer.json"),
                            "--revision", "9bb295ddab0e05d785b879661af7260fed5140fc"])
                 row = json.loads(result.read_text())
+                if row["device"] != args.device:
+                    raise ValueError(f"{out} contains a run on {row['device']}, requested {args.device}")
                 hashes = row["train_sha256"], row["validation_sha256"]
                 if paired and hashes != paired:
                     raise ValueError(f"Data mismatch at {out}")

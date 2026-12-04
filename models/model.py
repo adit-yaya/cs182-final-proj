@@ -10,11 +10,11 @@ from torch.nn import functional as F
 
 @dataclass
 class GPTConfig:
-    vocab_size: int
-    block_size: int = 32
+    vocab_size: int = 4096
+    block_size: int = 512
     n_layer: int = 6
     n_head: int = 8
-    n_embd: int = 88
+    n_embd: int = 256
 
 
 class CausalSelfAttention(nn.Module):

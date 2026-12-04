@@ -25,6 +25,10 @@ from models.model import GPT, GPTConfig
 
 
 def train(args, data):
+    if args.device == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("Select a GPU runtime to use --device cuda.")
+        torch.set_float32_matmul_precision("highest")
     torch.manual_seed(args.seed)
     # MPS embedding backward has no deterministic implementation.
     torch.use_deterministic_algorithms(True, warn_only=args.device == "mps")
@@ -113,7 +117,7 @@ def train(args, data):
                 method=args.method, filter_steps=args.filter_steps if args.method in ("ns", "pe") else None,
                 tikh_lambda=args.tikh_lambda if args.method == "tikh-exact" else None,
                 shuffle_buffer=args.shuffle_buffer, eval_every=args.eval_every,
-                eval_batches=args.eval_batches, precision="float32", muon_lr=args.muon_lr if muon else None, momentum=0.95, adam_lr=0.001,
+                eval_batches=args.eval_batches, precision="float32", muon_lr=args.muon_lr if muon else None, momentum=0.95 if muon else None, adam_lr=0.001,
                 parameters=sum(p.numel() for p in model.parameters()),
                 muon_parameters=sum(p.numel() for _, p in hidden) if muon else 0,
                 adam_parameters=sum(p.numel() for p in model.parameters()
