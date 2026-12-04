@@ -17,7 +17,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from utils.data import DATASET, SPLIT_POLICY, batches, evaluate
-from utils.muon import (SingleDeviceMuon, exact_tikhonov_polar, tikhonov_via_gram_newtonschulz,
+from utils.muon import (SingleDeviceMuon, exact_tikhonov_polar,
                         zeropower_via_newtonschulz5)
 from utils.capture import capture_inputs
 from utils.polar_express import PolarExpress
@@ -26,7 +26,8 @@ from models.model import GPT, GPTConfig
 
 def train(args, data):
     torch.manual_seed(args.seed)
-    torch.use_deterministic_algorithms(True)
+    # MPS embedding backward has no deterministic implementation.
+    torch.use_deterministic_algorithms(True, warn_only=args.device == "mps")
     vocab_size = data.get("vocab_size") or tiktoken.get_encoding(data["tokenizer"]).n_vocab
     config = GPTConfig(vocab_size,
                        args.context, args.layers, args.heads, args.width)
@@ -34,20 +35,18 @@ def train(args, data):
     hidden = [(n, p) for n, p in model.named_parameters()
               if n.startswith("transformer.h.") and p.ndim == 2]
     hidden_ids = {id(p) for _, p in hidden}
-    active_lambda = args.tikh_lambda
     if args.method == "ns":
         orthogonalizer = zeropower_via_newtonschulz5
     elif args.method == "pe":
         orthogonalizer = PolarExpress
     elif args.method == "tikh-exact":
-        orthogonalizer = lambda matrix, steps: exact_tikhonov_polar(matrix, active_lambda)
-    else:
-        orthogonalizer = lambda matrix, steps: tikhonov_via_gram_newtonschulz(
-            matrix, steps, active_lambda)
-    muon = SingleDeviceMuon([p for _, p in hidden], lr=0.02, momentum=0.95,
+        orthogonalizer = lambda matrix, steps: exact_tikhonov_polar(matrix, args.tikh_lambda)
+    if args.method == "adam":
+        hidden_ids.clear()
+    muon = None if args.method == "adam" else SingleDeviceMuon([p for _, p in hidden], lr=args.muon_lr, momentum=0.95,
                             ns_steps=args.filter_steps, orthogonalizer=orthogonalizer)
-    adam = torch.optim.AdamW([p for p in model.parameters() if id(p) not in hidden_ids],
-                             lr=0.003, weight_decay=0)
+    adam = torch.optim.Adam([p for p in model.parameters() if id(p) not in hidden_ids],
+                             lr=0.001, weight_decay=0)
     training = iter(batches(data, "train", args.batch, args.context,
                             args.seed, args.shuffle_buffer))
     # Cache only the evaluation budget on CPU; reuse identical validation tokens.
@@ -65,9 +64,6 @@ def train(args, data):
             val_digest.update(tensor.numpy().astype("<i8", copy=False).tobytes())
     start = time.perf_counter()
     for step in range(1, args.steps + 1):
-        active_lambda = (args.tikh_lambda_after
-                         if args.tikh_switch_step is not None and step > args.tikh_switch_step
-                         else args.tikh_lambda)
         phase_start = time.perf_counter()
         if step == 1:
             print("step=1 fetching training batch...", flush=True)
@@ -79,7 +75,8 @@ def train(args, data):
             print(f"step=1 training batch loaded in {time.perf_counter() - phase_start:.1f}s", flush=True)
         for tensor in (x, y):
             train_digest.update(tensor.numpy().astype("<i8", copy=False).tobytes())
-        muon.zero_grad()
+        if muon:
+            muon.zero_grad()
         adam.zero_grad()
         phase_start = time.perf_counter()
         if step == 1:
@@ -90,13 +87,13 @@ def train(args, data):
             print(f"step=1 forward/backward finished in {time.perf_counter() - phase_start:.1f}s", flush=True)
             print("step=1 Muon optimizer step (includes PE compilation if enabled)...", flush=True)
         phase_start = time.perf_counter()
-        if step in args.capture:
+        if muon and step in args.capture:
             with capture_inputs(hidden, step, snapshots, muon, spectra=args.spectra):
                 muon.step()
-            if args.method in ("tikh", "tikh-exact"):
+            if args.method == "tikh-exact":
                 for snapshot in snapshots[-len(hidden):]:
-                    snapshot["tikh_lambda"] = active_lambda
-        else:
+                    snapshot["tikh_lambda"] = args.tikh_lambda
+        elif muon:
             muon.step()
         if step == 1:
             print(f"step=1 Muon optimizer step finished in {time.perf_counter() - phase_start:.1f}s", flush=True)
@@ -113,15 +110,12 @@ def train(args, data):
                     step=args.steps, seed=args.seed), args.out / "checkpoint.pt")
     return dict(config=vars(config), data=data, seed=args.seed, steps=args.steps,
                 batch=args.batch, capture=args.capture, device=args.device,
-                method=args.method, filter_steps=None if args.method == "tikh-exact" else args.filter_steps,
-                tikh_lambda=args.tikh_lambda if args.method in ("tikh", "tikh-exact") else None,
-                tikh_lambda_after=args.tikh_lambda_after,
-                tikh_switch_step=args.tikh_switch_step,
-                pe_compile=args.pe_compile if args.method == "pe" else None,
+                method=args.method, filter_steps=args.filter_steps if args.method in ("ns", "pe") else None,
+                tikh_lambda=args.tikh_lambda if args.method == "tikh-exact" else None,
                 shuffle_buffer=args.shuffle_buffer, eval_every=args.eval_every,
-                eval_batches=args.eval_batches, muon_lr=0.02, momentum=0.95, adam_lr=0.003,
+                eval_batches=args.eval_batches, precision="float32", muon_lr=args.muon_lr if muon else None, momentum=0.95, adam_lr=0.001,
                 parameters=sum(p.numel() for p in model.parameters()),
-                muon_parameters=sum(p.numel() for _, p in hidden),
+                muon_parameters=sum(p.numel() for _, p in hidden) if muon else 0,
                 adam_parameters=sum(p.numel() for p in model.parameters()
                                     if id(p) not in hidden_ids),
                 training_and_eval_seconds=time.perf_counter() - start,
@@ -135,27 +129,22 @@ def main(argv=None):
     parser.add_argument("--subset", default="sample-10BT", help="FineWeb config; default selects its 10B-token sample")
     parser.add_argument("--revision", default="main", help="Resolved to a commit before streaming")
     parser.add_argument("--out", type=Path, help="Output directory; defaults to results/train_<method><steps>")
-    parser.add_argument("--method", choices=["ns", "pe", "tikh", "tikh-exact"], default="ns")
+    parser.add_argument("--muon-lr", type=float, default=0.02)
+    parser.add_argument("--method", choices=["ns", "pe", "adam", "tikh-exact"], default="ns")
     parser.add_argument("--filter-steps", type=int, default=5)
     parser.add_argument("--tikh-lambda", type=float, default=0.0)
-    parser.add_argument("--tikh-lambda-after", type=float,
-                        help="Lambda for updates strictly after --tikh-switch-step")
-    parser.add_argument("--tikh-switch-step", type=int,
-                        help="Last update using the initial lambda; keeps optimizer state")
-    parser.add_argument("--pe-compile", choices=["inductor", "eager"], default="inductor",
-                        help="PE execution mode; eager bypasses torch.compile/Inductor")
     parser.add_argument("--layers", type=int, default=6)
-    parser.add_argument("--width", type=int, default=88)
+    parser.add_argument("--width", type=int, default=256)
     parser.add_argument("--heads", type=int, default=8)
-    parser.add_argument("--context", type=int, default=32)
-    parser.add_argument("--batch", type=int, default=8)
-    parser.add_argument("--steps", type=int, default=500)
+    parser.add_argument("--context", type=int, default=512)
+    parser.add_argument("--batch", type=int, default=12)
+    parser.add_argument("--steps", type=int, default=10000)
     parser.add_argument("--seed", type=int, default=17)
-    parser.add_argument("--capture", type=int, nargs="+", default=[1, 10, 50, 100, 250, 500])
+    parser.add_argument("--capture", type=int, nargs="+", default=[1, 10, 100, 500, 1000, 2500, 5000, 7500, 10000])
     parser.add_argument("--shuffle-buffer", type=int, default=1000)
     parser.add_argument("--eval-every", type=int, default=100)
-    parser.add_argument("--eval-batches", type=int, default=10)
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--eval-batches", type=int, default=40)
+    parser.add_argument("--device", choices=["cpu", "cuda", "mps"], default="mps")
     parser.add_argument("--bpe", type=Path, help="Saved byte-level BPE tokenizer JSON")
     parser.add_argument("--spectra", action="store_true", help="Log singular spectra at captures")
     args = parser.parse_args(argv)
@@ -166,13 +155,6 @@ def main(argv=None):
         parser.error("filter steps must be positive")
     if args.tikh_lambda < 0:
         parser.error("Tikhonov lambda must be nonnegative")
-    if (args.tikh_switch_step is None) != (args.tikh_lambda_after is None):
-        parser.error("--tikh-switch-step and --tikh-lambda-after must be supplied together")
-    if args.tikh_switch_step is not None:
-        if args.method != "tikh" or not 1 <= args.tikh_switch_step < args.steps:
-            parser.error("Tikh switching requires --method tikh and 1 <= switch step < steps")
-        if args.tikh_lambda_after < 0:
-            parser.error("Tikhonov lambda after switching must be nonnegative")
     if args.width % args.heads:
         parser.error("width must be divisible by heads")
     if not any(1 <= step <= args.steps for step in args.capture):
@@ -180,8 +162,6 @@ def main(argv=None):
     if args.out is None:
         suffix = f"_lam{args.tikh_lambda}" if args.method == "tikh-exact" else args.filter_steps
         args.out = ROOT / "results" / f"train_{args.method}{suffix}"
-    if args.method == "pe" and args.pe_compile == "eager":
-        torch.compiler.set_stance("force_eager")
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.set_num_threads(4)
     print("Resolving FineWeb revision...", flush=True)

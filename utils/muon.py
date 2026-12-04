@@ -16,7 +16,7 @@ def zeropower_via_newtonschulz5(G, steps: int):
     """
     assert G.ndim >= 2 # batched Muon implementation by @scottjmaddox, and put into practice in the record by @YouJiacheng
     a, b, c = (3.4445, -4.7750,  2.0315)
-    X = G.bfloat16()
+    X = G.float()
     if G.size(-2) > G.size(-1):
         X = X.mT
 
@@ -41,8 +41,9 @@ def exact_tikhonov_polar(matrix, lam):
     """Apply the exact regularized polar response to Frobenius-normalized momentum."""
     x = matrix.float()
     x = x / (x.norm() + 1e-7)
-    u, s, vh = torch.linalg.svd(x, full_matrices=False)
-    return (u * exact_tikhonov_response(s, lam)) @ vh
+    svd_input = x.cpu() if x.device.type == "mps" else x
+    u, s, vh = torch.linalg.svd(svd_input, full_matrices=False)
+    return ((u * exact_tikhonov_response(s, lam)) @ vh).to(matrix.device)
 
 
 def tikhonov_via_gram_newtonschulz(G, steps: int, lam: float):

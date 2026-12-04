@@ -15,18 +15,16 @@ coeffs_list = [
     (1.8750014808534479, -1.2500016453999487, 0.3750001645474248),
     (1.875, -1.25, 0.375),
 ]
-# Safety factor excludes only the final polynomial of the full schedule.
-coeffs_list = [(a / 1.01, b / 1.01**3, c / 1.01**5)
-               for a, b, c in coeffs_list[:-1]] + [coeffs_list[-1]]
-@torch.compile
 def PolarExpress(G: torch.Tensor, steps: int) -> torch.Tensor:
     assert G.ndim >= 2
-    X = G.bfloat16()
+    X = G.float()
     if G.size(-2) > G.size(-1):
         X = X.mT
     X = X / (X.norm(dim=(-2, -1), keepdim=True) * 1.01 + 1e-7)
     hs = coeffs_list[:steps] + list(repeat(coeffs_list[-1], steps - len(coeffs_list)))
-    for a, b, c in hs:
+    for i, (a, b, c) in enumerate(hs):
+        if i < steps - 1:
+            a, b, c = a / 1.01, b / 1.01**3, c / 1.01**5
         A = X @ X.mT
         B = b * A + c * A @ A
         X = a * X + B @ X
