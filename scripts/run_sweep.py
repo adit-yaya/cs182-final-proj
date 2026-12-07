@@ -7,6 +7,8 @@ from train import ROOT, main as train
 METHODS = {"ns5": ["ns"], "pe3": ["pe", "--filter-steps", "3"], "pe5": ["pe"],
            **{f"tikh_{v}": ["tikh-exact", "--tikh-lambda", v]
               for v in ("0", "1e-8", "1e-6", "1e-4", "1e-2")}, "adam": ["adam"]}
+BEST_LR = {"ns5": 0.005, "pe3": 0.005, "pe5": 0.005, "tikh_0": 0.005,
+           "tikh_1e-8": 0.005, "tikh_1e-4": 0.005, "tikh_1e-2": 0.01}
 RATES = [0.002, 0.005, 0.01, 0.02]
 
 
@@ -18,7 +20,10 @@ def main():
     parser.add_argument("--device", choices=["mps", "cuda", "cpu"], default="mps")
     parser.add_argument("--batch", type=int, default=12)
     parser.add_argument("--steps", type=int, default=10000)
+    parser.add_argument("--best-lr", action="store_true", help="Use the LR selected at batch 24 and 6000 steps")
     args = parser.parse_args()
+    if args.best_lr and any(m != "adam" and m not in BEST_LR for m in args.methods):
+        parser.error("No selected LR for tikh_1e-6 in the batch-24 sweep")
     if min(args.batch, args.steps) < 1:
         parser.error("batch and steps must be positive")
     captures = sorted({max(1, round(step * args.steps / 10000))
@@ -26,7 +31,10 @@ def main():
     for seed in args.seeds:
         paired = None
         for method in args.methods:
-            for lr in ([None] if method == "adam" else RATES):
+            rates = [None] if method == "adam" else RATES
+            if args.best_lr and method != "adam":
+                rates = [BEST_LR[method]]
+            for lr in rates:
                 label = method if lr is None else f"{method}_lr{lr}"
                 if (args.batch, args.steps) != (12, 10000):
                     label += f"_b{args.batch}_s{args.steps}"
