@@ -20,7 +20,9 @@ def main():
     parser.add_argument("--device", choices=["mps", "cuda", "cpu"], default="mps")
     parser.add_argument("--batch", type=int, default=12)
     parser.add_argument("--steps", type=int, default=10000)
-    parser.add_argument("--best-lr", action="store_true", help="Use the LR selected at batch 24 and 6000 steps")
+    lr_options = parser.add_mutually_exclusive_group()
+    lr_options.add_argument("--lrs", nargs="+", type=float, default=RATES, help="Muon learning rates to sweep")
+    lr_options.add_argument("--best-lr", action="store_true", help="Use the LR selected at batch 24 and 6000 steps")
     args = parser.parse_args()
     if args.best_lr and any(m != "adam" and m not in BEST_LR for m in args.methods):
         parser.error("No selected LR for tikh_1e-6 in the batch-24 sweep")
@@ -31,7 +33,7 @@ def main():
     for seed in args.seeds:
         paired = None
         for method in args.methods:
-            rates = [None] if method == "adam" else RATES
+            rates = [None] if method == "adam" else args.lrs
             if args.best_lr and method != "adam":
                 rates = [BEST_LR[method]]
             for lr in rates:
