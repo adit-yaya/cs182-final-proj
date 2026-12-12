@@ -1,19 +1,39 @@
 # Muon spectral filtering
 
-Compare eight momentum filters and an all-Adam baseline on FineWeb with a fixed 4096-token BPE.
+Compare momentum filters on FineWeb using a six-block, width-256 transformer with a fixed 4,096-token BPE tokenizer and a context length of 512.
 
-## Environment
+## Reproduce the reported runs
 
-Use Python 3.11 on a Mac with PyTorch MPS support. Install dependencies with `python -m pip install -r requirements.txt`.
+Use Python 3.11 with a CUDA GPU and install dependencies from the repo root.
 
-## Run
+```sh
+python -m pip install -r requirements.txt
+```
 
-`python -u scripts/run_sweep.py` runs all configurations. To split the sweep, use e.g. `python -u scripts/run_sweep.py --methods ns5 pe3 pe5 --seeds 24 25 26`. See `--help` for all method names.
+The commands below use BF16 mixed precision, seeds 24–26, and the pinned FineWeb revision in the launcher. Each run processes 73,728,000 training tokens.  
 
-Each run uses width 256, six blocks, eight heads, context 512, batch 12, and 10,000 updates. Validation uses 40 fixed batches every 100 steps. Each Muon method sweeps LRs 0.002, 0.005, 0.01, 0.02. Adam uses LR 0.001 and zero decay for auxiliary parameters and in the all-Adam baseline. Training uses FP32. Exact and regularized polar updates compute their SVD on CPU. PE uses its initial normalization margin and removes coefficient safety scaling on the last executed iteration.
+```sh
+common="ns5 pe5 tikh_0 tikh_1e-8 tikh_1e-4 tikh_1e-2 pe3 adam"
 
-Runs write to results/CONFIG/seedN. Completed runs are skipped. Move an interrupted output directory aside before retrying. Run `python scripts/analyze.py` to generate training and validation loss plots (mean and sample SD across seeds) and per-matrix spectral metrics.
+python -u scripts/run_sweep.py --device cuda --precision bf16-mixed \
+  --batch 24 --steps 6000 --methods $common \
+  --lrs 0.002 0.005 0.01 0.02 --seeds 24 25 26
 
-## Colab
+python -u scripts/run_sweep.py --device cuda --precision bf16-mixed \
+  --batch 48 --steps 3000 --methods $common \
+  --lrs 0.002 0.005 0.01 0.02 --seeds 24 25 26
 
-[Open the sweep notebook in Colab](https://colab.research.google.com/github/adit-yaya/cs182-final-proj/blob/adit-mps-sweep/colab.ipynb), select an L4 GPU, and run the cells. The notebook clones this branch, installs its dependencies, and runs the same launcher with `--device cuda`. Choose methods and seeds in the training cell. Completed results persist in Google Drive under `MyDrive/cs182-muon-cuda`. An interrupted run must restart from step one in a fresh run directory.
+python -u scripts/run_sweep.py --device cuda --precision bf16-mixed \
+  --batch 96 --steps 1500 --methods $common \
+  --lrs 0.002 0.005 0.01 0.02 --seeds 24 25 26
+```
+
+We select each method's LR by the lowest mean final validation loss over the three seeds. 
+
+Each run saves per-update training loss, validation loss every 100 updates, and momentum spectra to `results/CONFIG/seedN`. Completed runs are skipped.
+
+## Analyze the results
+
+Run `python scripts/analyze.py` to generate aggregate loss curves and a per-matrix spectral CSV from run folders directly under `results/`. 
+
+To run on Colab, open `colab.ipynb` and choose a GPU runtime. Set the notebook's batch sizes, methods, and learning rates to match the commands above. It mounts Google Drive and saves runs under `MyDrive/cs182-muon-batch-sweep`.
