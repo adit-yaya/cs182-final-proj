@@ -37,3 +37,7 @@ Each run saves per-update training loss, validation loss every 100 updates, and 
 Run `python scripts/analyze.py` to generate aggregate loss curves and a per-matrix spectral CSV from run folders directly under `results/`. 
 
 To run on Colab, open `colab.ipynb` and choose a GPU runtime. Set the notebook's batch sizes, methods, and learning rates to match the commands above. It mounts Google Drive and saves runs under `MyDrive/cs182-muon-batch-sweep`.
+
+## Released checkpoints and results 
+
+Model checkpoints and collected loss and spectrum data are shared here: https://drive.google.com/file/d/1v4scj0hO2FvQFQxAlndlyGS5UQs960uz/view?usp=sharing
